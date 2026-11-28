@@ -1338,81 +1338,82 @@ blendop_rgb_jzczhz(__read_only image2d_t in_a, __read_only image2d_t in_b, __rea
   switch (blend_mode & DEVELOP_BLEND_MODE_MASK)
   {
     case DEVELOP_BLEND_MULTIPLY:
-      o = a * (1.0f - opacity) + a * b * blend_parameter * opacity;
+      o = fma(a * b * blend_parameter, (float4)opacity, a * (1.0f - opacity));
       break;
 
     case DEVELOP_BLEND_AVERAGE:
-      o = a * (1.0f - opacity) + 0.5f * (a + b) * opacity;
+      o = fma(0.5f * (a + b), (float4)opacity, a * (1.0f - opacity));
       break;
 
     case DEVELOP_BLEND_ADD:
-      o = a * (1.0f - opacity) + (a + blend_parameter * b) * opacity;
+      o = fma(a + blend_parameter * b, (float4)opacity, a * (1.0f - opacity));
       break;
 
     case DEVELOP_BLEND_SUBTRACT:
-      o = a * (1.0f - opacity) + fmax(a - blend_parameter * b, 0.0f) * opacity;
+      o = fma(fmax(a - blend_parameter * b, 0.0f), (float4)opacity, a * (1.0f - opacity));
       break;
 
     case DEVELOP_BLEND_SUBTRACT_INVERSE:
-      o = a * (1.0f - opacity) + fmax(b - blend_parameter * a, 0.0f) * opacity;
+      o = fma(fmax(b - blend_parameter * a, 0.0f), (float4)opacity, a * (1.0f - opacity));
       break;
 
     case DEVELOP_BLEND_DIFFERENCE:
     case DEVELOP_BLEND_DIFFERENCE2:
-      o = a * (1.0f - opacity) + fabs(a - b) * opacity;
+      o = fma(fabs(a - b), (float4)opacity, a * (1.0f - opacity));
       break;
 
     case DEVELOP_BLEND_LIGHTNESS:
       norm_a = fmax(dtcl_sqrt(a.x * a.x + a.y * a.y + a.z * a.z), 1e-6f);
       norm_b = fmax(dtcl_sqrt(b.x * b.x + b.y * b.y + b.z * b.z), 1e-6f);
-      o = a * (1.0f - opacity) + a * norm_b / norm_a * opacity;
+      o = fma(a * norm_b / norm_a, (float4)opacity, a * (1.0f - opacity));
       break;
 
     case DEVELOP_BLEND_CHROMA:
       norm_a = fmax(dtcl_sqrt(a.x * a.x + a.y * a.y + a.z * a.z), 1e-6f);
       norm_b = fmax(dtcl_sqrt(b.x * b.x + b.y * b.y + b.z * b.z), 1e-6f);
-      o = a * (1.0f - opacity) + b * norm_a / norm_b * opacity;
+      o = fma(b * norm_a / norm_b, (float4)opacity, a * (1.0f - opacity));
       break;
 
     case DEVELOP_BLEND_RGB_R:
-      o.x = (a.x * (1.0f - opacity)) + (blend_parameter * b.x * opacity);
+      o.x = fma(blend_parameter * b.x, opacity, a.x * (1.0f - opacity));
       o.y = a.y;
       o.z = a.z;
       break;
 
     case DEVELOP_BLEND_RGB_G:
       o.x = a.x;
-      o.y = (a.y * (1.0f - opacity)) + (blend_parameter * b.y * opacity);
+      o.y = fma(blend_parameter * b.y, opacity, a.y * (1.0f - opacity));
       o.z = a.z;
       break;
 
     case DEVELOP_BLEND_RGB_B:
       o.x = a.x;
       o.y = a.y;
-      o.z = (a.z * (1.0f - opacity)) + (blend_parameter * b.z * opacity);
+      o.z = fma(blend_parameter * b.z, opacity, a.z * (1.0f - opacity));
       break;
 
     case DEVELOP_BLEND_DIVIDE:
-      o = a * (1.0f - opacity) + a / fmax(b * blend_parameter, 1e-6f) * opacity;
+      o = fma(a / fmax(b * blend_parameter, 1e-6f), (float4)opacity, a * (1.0f - opacity));
       break;
 
     case DEVELOP_BLEND_DIVIDE_INVERSE:
-      o = a * (1.0f - opacity) + b / fmax(a * blend_parameter, 1e-6f) * opacity;
+      o = fma(b / fmax(a * blend_parameter, 1e-6f), (float4)opacity, a * (1.0f - opacity));
       break;
 
     case DEVELOP_BLEND_GEOMETRIC_MEAN:
-      o = a * (1.0f - opacity) + dtcl_sqrt(fmax(a * b, 0.0f)) * opacity;
+      o = fma(dtcl_sqrt(fmax(a * b, 0.0f)), (float4)opacity, a * (1.0f - opacity));
       break;
 
     case DEVELOP_BLEND_HARMONIC_MEAN:
-      o = a * (1.0f - opacity) + 2.0f * a * b / (fmax(a, 5e-7f) + fmax(b, 5e-7f)) * opacity;
+      o = fma(2.0f * a * b / (fmax(a, 5e-7f) + fmax(b, 5e-7f)),
+              (float4)opacity, a * (1.0f - opacity));
       break;
 
     /* fallback to normal blend */
     case DEVELOP_BLEND_BOUNDED:
     case DEVELOP_BLEND_NORMAL2:
     default:
-      o =  (a * (1.0f - opacity)) + (b * opacity);
+      o = fma(b, (float4)opacity, a * (1.0f - opacity));
       break;
 
   }

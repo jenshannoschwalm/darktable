@@ -1,3 +1,10 @@
+add_cmocka_test(test_scene_rgb_blending
+                SOURCES test_scene_rgb_blending.c
+                LINK_LIBRARIES lib_darktable cmocka)
+if(WIN32)
+  _copy_required_library(test_scene_rgb_blending lib_darktable)
+endif(WIN32)
+
 # Behavioural tests for the flexi masks panel's model layer. These link
 # lib_darktable and call into blend_gui.c's exported model/gesture functions
 # (see develop/blend_gui_internal.h); they never initialise GTK, so they run

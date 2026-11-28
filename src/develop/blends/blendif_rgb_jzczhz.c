@@ -404,7 +404,7 @@ _BLEND_FUNC _blend_normal(const float *const a,
     const float local_opacity = mask[i];
     for(int k = 0; k < DT_BLENDIF_RGB_BCH; k++)
     {
-      out[j + k] = a[j + k] * (1.0f - local_opacity) + b[j + k] * local_opacity;
+      out[j + k] = fmaf(b[j + k], local_opacity, a[j + k] * (1.0f - local_opacity));
     }
     out[j + DT_BLENDIF_RGB_BCH] = local_opacity;
   }
@@ -423,7 +423,7 @@ _BLEND_FUNC _blend_multiply(const float *const a,
     const float local_opacity = mask[i];
     for(int k = 0; k < DT_BLENDIF_RGB_BCH; k++)
     {
-      out[j + k] = a[j + k] * (1.0f - local_opacity) + (a[j + k] * b[j + k] * p) * local_opacity;
+      out[j + k] = fmaf(a[j + k] * b[j + k] * p, local_opacity, a[j + k] * (1.0f - local_opacity));
     }
     out[j + DT_BLENDIF_RGB_BCH] = local_opacity;
   }
@@ -442,7 +442,7 @@ _BLEND_FUNC _blend_add(const float *const a,
     const float local_opacity = mask[i];
     for(int k = 0; k < DT_BLENDIF_RGB_BCH; k++)
     {
-      out[j + k] = a[j + k] * (1.0f - local_opacity) + (a[j + k] + p * b[j + k]) * local_opacity;
+      out[j + k] = fmaf(a[j + k] + p * b[j + k], local_opacity, a[j + k] * (1.0f - local_opacity));
     }
     out[j + DT_BLENDIF_RGB_BCH] = local_opacity;
   }
@@ -461,7 +461,8 @@ _BLEND_FUNC _blend_subtract(const float *const a,
     const float local_opacity = mask[i];
     for(int k = 0; k < DT_BLENDIF_RGB_BCH; k++)
     {
-      out[j + k] = a[j + k] * (1.0f - local_opacity) + fmaxf(a[j + k] - p * b[j + k], 0.0f) * local_opacity;
+      out[j + k] = fmaf(fmaxf(a[j + k] - p * b[j + k], 0.0f), local_opacity,
+                        a[j + k] * (1.0f - local_opacity));
     }
     out[j + 3] = local_opacity;
   }
@@ -480,7 +481,8 @@ _BLEND_FUNC _blend_subtract_inverse(const float *const a,
     const float local_opacity = mask[i];
     for(int k = 0; k < DT_BLENDIF_RGB_BCH; k++)
     {
-      out[j + k] = a[j + k] * (1.0f - local_opacity) + fmaxf(b[j + k] - p * a[j + k], 0.0f) * local_opacity;
+      out[j + k] = fmaf(fmaxf(b[j + k] - p * a[j + k], 0.0f), local_opacity,
+                        a[j + k] * (1.0f - local_opacity));
     }
     out[j + 3] = local_opacity;
   }
@@ -499,7 +501,7 @@ _BLEND_FUNC _blend_difference(const float *const a,
     const float local_opacity = mask[i];
     for(int k = 0; k < DT_BLENDIF_RGB_BCH; k++)
     {
-      out[j + k] = a[j + k] * (1.0f - local_opacity) + fabsf(a[j + k] - b[j + k]) * local_opacity;
+      out[j + k] = fmaf(fabsf(a[j + k] - b[j + k]), local_opacity, a[j + k] * (1.0f - local_opacity));
     }
     out[j + DT_BLENDIF_RGB_BCH] = local_opacity;
   }
@@ -518,7 +520,8 @@ _BLEND_FUNC _blend_divide(const float *const a,
     const float local_opacity = mask[i];
     for(int k = 0; k < DT_BLENDIF_RGB_BCH; k++)
     {
-      out[j + k] = a[j + k] * (1.0f - local_opacity) + a[j + k] / fmaxf(p * b[j + k], 1e-6f) * local_opacity;
+      out[j + k] = fmaf(a[j + k] / fmaxf(p * b[j + k], 1e-6f), local_opacity,
+                        a[j + k] * (1.0f - local_opacity));
     }
     out[j + DT_BLENDIF_RGB_BCH] = local_opacity;
   }
@@ -537,7 +540,8 @@ _BLEND_FUNC _blend_divide_inverse(const float *const a,
     const float local_opacity = mask[i];
     for(int k = 0; k < DT_BLENDIF_RGB_BCH; k++)
     {
-      out[j + k] = a[j + k] * (1.0f - local_opacity) + b[j + k] / fmaxf(p * a[j + k], 1e-6f) * local_opacity;
+      out[j + k] = fmaf(b[j + k] / fmaxf(p * a[j + k], 1e-6f), local_opacity,
+                        a[j + k] * (1.0f - local_opacity));
     }
     out[j + DT_BLENDIF_RGB_BCH] = local_opacity;
   }
@@ -556,7 +560,7 @@ _BLEND_FUNC _blend_average(const float *const a,
     const float local_opacity = mask[i];
     for(int k = 0; k < DT_BLENDIF_RGB_BCH; k++)
     {
-      out[j + k] = a[j + k] * (1.0f - local_opacity) + 0.5f * (a[j + k] + b[j + k]) * local_opacity;
+      out[j + k] = fmaf(0.5f * (a[j + k] + b[j + k]), local_opacity, a[j + k] * (1.0f - local_opacity));
     }
     out[j + DT_BLENDIF_RGB_BCH] = local_opacity;
   }
@@ -575,7 +579,8 @@ _BLEND_FUNC _blend_geometric_mean(const float *const a,
     const float local_opacity = mask[i];
     for(int k = 0; k < DT_BLENDIF_RGB_BCH; k++)
     {
-      out[j + k] = a[j + k] * (1.0f - local_opacity) + sqrtf(fmax(a[j + k] * b[j + k], 0.0f)) * local_opacity;
+      out[j + k] = fmaf(sqrtf(fmax(a[j + k] * b[j + k], 0.0f)), local_opacity,
+                        a[j + k] * (1.0f - local_opacity));
     }
     out[j + DT_BLENDIF_RGB_BCH] = local_opacity;
   }
@@ -595,8 +600,9 @@ _BLEND_FUNC _blend_harmonic_mean(const float *const a,
     for(int k = 0; k < DT_BLENDIF_RGB_BCH; k++)
     {
       // consider that pixel values should be positive
-      out[j + k] = a[j + k] * (1.0f - local_opacity)
-          + 2.0f * a[j + k] * b[j + k] / (fmaxf(a[j + k], 5e-7f) + fmaxf(b[j + k], 5e-7f)) * local_opacity;
+      out[j + k] = fmaf(2.0f * a[j + k] * b[j + k]
+                          / (fmaxf(a[j + k], 5e-7f) + fmaxf(b[j + k], 5e-7f)),
+                        local_opacity, a[j + k] * (1.0f - local_opacity));
     }
     out[j + DT_BLENDIF_RGB_BCH] = local_opacity;
   }
@@ -617,7 +623,7 @@ _BLEND_FUNC _blend_chromaticity(const float *const a,
     const float norm_b = fmax(sqrtf(sqf(b[j]) + sqf(b[j + 1]) + sqf(b[j + 2])), 1e-6f);
     for(int k = 0; k < DT_BLENDIF_RGB_BCH; k++)
     {
-      out[j + k] = a[j + k] * (1.0f - local_opacity) + b[j + k] * norm_a / norm_b * local_opacity;
+      out[j + k] = fmaf(b[j + k] * norm_a / norm_b, local_opacity, a[j + k] * (1.0f - local_opacity));
     }
     out[j + DT_BLENDIF_RGB_BCH] = local_opacity;
   }
@@ -638,7 +644,7 @@ _BLEND_FUNC _blend_luminance(const float *const a,
     const float norm_b = fmax(sqrtf(sqf(b[j]) + sqf(b[j + 1]) + sqf(b[j + 2])), 1e-6f);
     for(int k = 0; k < DT_BLENDIF_RGB_BCH; k++)
     {
-      out[j + k] = a[j + k] * (1.0f - local_opacity) + a[j + k] * norm_b / norm_a * local_opacity;
+      out[j + k] = fmaf(a[j + k] * norm_b / norm_a, local_opacity, a[j + k] * (1.0f - local_opacity));
     }
     out[j + DT_BLENDIF_RGB_BCH] = local_opacity;
   }
@@ -655,7 +661,7 @@ _BLEND_FUNC _blend_RGB_R(const float *const a,
   for(size_t i = 0, j = 0; i < stride; i++, j += DT_BLENDIF_RGB_CH)
   {
     const float local_opacity = mask[i];
-    out[j + 0] = a[j + 0] * (1.0f - local_opacity) + p * b[j + 0] * local_opacity;
+    out[j + 0] = fmaf(p * b[j + 0], local_opacity, a[j + 0] * (1.0f - local_opacity));
     out[j + 1] = a[j + 1];
     out[j + 2] = a[j + 2];
     out[j + 3] = local_opacity;
@@ -674,7 +680,7 @@ _BLEND_FUNC _blend_RGB_G(const float *const a,
   {
     const float local_opacity = mask[i];
     out[j + 0] = a[j + 0];
-    out[j + 1] = a[j + 1] * (1.0f - local_opacity) + p * b[j + 1] * local_opacity;
+    out[j + 1] = fmaf(p * b[j + 1], local_opacity, a[j + 1] * (1.0f - local_opacity));
     out[j + 2] = a[j + 2];
     out[j + 3] = local_opacity;
   }
@@ -693,7 +699,7 @@ _BLEND_FUNC _blend_RGB_B(const float *const a,
     const float local_opacity = mask[i];
     out[j + 0] = a[j + 0];
     out[j + 1] = a[j + 1];
-    out[j + 2] = a[j + 2] * (1.0f - local_opacity) + p * b[j + 2] * local_opacity;
+    out[j + 2] = fmaf(p * b[j + 2], local_opacity, a[j + 2] * (1.0f - local_opacity));
     out[j + 3] = local_opacity;
   }
 }
