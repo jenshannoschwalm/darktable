@@ -255,6 +255,15 @@ static void _axis(const dt_dev_pixelpipe_iop_t *const piece,
 // the mirror axes in points, see distort_transform()
 static inline void _mirror(const dt_dev_pixelpipe_iop_t *const piece, float *mx, float *my)
 {
+  // the darkroom draws shapes through the preview pipe, whose input is downscaled
+  // by iscale, over the full pipe's image. mirroring there about the last pixel
+  // of the full resolution image keeps them on it
+  if(piece->iscale > 1.0f)
+  {
+    *mx = piece->buf_in.width - 1.0f / piece->iscale;
+    *my = piece->buf_in.height - 1.0f / piece->iscale;
+    return;
+  }
   const float scale = piece->processed_roi_out.scale > 0.0f ? piece->processed_roi_out.scale : 1.0f;
   *mx = _mirror_axis(piece->buf_in.width, scale) / scale;
   *my = _mirror_axis(piece->buf_in.height, scale) / scale;
