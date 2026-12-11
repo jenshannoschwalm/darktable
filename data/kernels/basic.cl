@@ -2939,7 +2939,11 @@ kernel void md_lens_correction(read_only image2d_t in,
 
 
 /* kernel for flip, see _axis() in src/iop/flip.c. the input edge is read
-   again where the mirror axis lies past it */
+   again where the mirror axis lies past it.
+   with FLIP_WARP_INTERPOLATION defined (here and in flip.c) the axis may fall
+   between pixels: nx, ny are the tap counts, wx0, wx1 and wy0, wy1 hold the
+   taps and norm is their combined norm */
+// #define FLIP_WARP_INTERPOLATION
 __kernel void
 flip(read_only image2d_t in,
      write_only image2d_t out,
@@ -2951,16 +2955,44 @@ flip(read_only image2d_t in,
      const int bx,
      const int sx,
      const int by,
-     const int sy)
+     const int sy
+#ifdef FLIP_WARP_INTERPOLATION
+     , const int nx,
+     const int ny,
+     const float4 wx0,
+     const float4 wx1,
+     const float4 wy0,
+     const float4 wy1,
+     const float norm
+#endif
+     )
 {
   const int i = get_global_id(0);
   const int j = get_global_id(1);
 
   if(i >= owidth || j >= oheight) return;
 
-  const int x = clamp(bx + sx * (swap ? j : i), 0, iwidth - 1);
-  const int y = clamp(by + sy * (swap ? i : j), 0, iheight - 1);
-  write_imagef(out, (int2)(i, j), Areadpixel(in, x, y));
+  const int x0 = bx + sx * (swap ? j : i);
+  const int y0 = by + sy * (swap ? i : j);
+
+#ifdef FLIP_WARP_INTERPOLATION
+  if(nx > 1 || ny > 1)
+  {
+    const float tx[8] = { wx0.x, wx0.y, wx0.z, wx0.w, wx1.x, wx1.y, wx1.z, wx1.w };
+    const float ty[8] = { wy0.x, wy0.y, wy0.z, wy0.w, wy1.x, wy1.y, wy1.z, wy1.w };
+    float4 sum = (float4)0.0f;
+    for(int b = 0; b < ny; b++)
+    {
+      const int y = clamp(y0 + b, 0, iheight - 1);
+      for(int a = 0; a < nx; a++)
+        sum += (ty[b] * tx[a]) * Areadpixel(in, clamp(x0 + a, 0, iwidth - 1), y);
+    }
+    write_imagef(out, (int2)(i, j), sum * dtcl_recip(norm));
+    return;
+  }
+#endif
+  write_imagef(out, (int2)(i, j),
+               Areadpixel(in, clamp(x0, 0, iwidth - 1), clamp(y0, 0, iheight - 1)));
 }
 
 float

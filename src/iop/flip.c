@@ -25,6 +25,7 @@
 
 #include "common/debug.h"
 #include "common/image.h"
+#include "common/interpolation.h"
 #include "common/opencl.h"
 #include "control/conf.h"
 #include "control/control.h"
@@ -171,24 +172,44 @@ int legacy_params(dt_iop_module_t *self,
 // with w the truncated size; pick the closer one. everything below (roi,
 // process, masks, points) uses this one axis. pixels read past the image
 // edge are replicated.
+//
+// with FLIP_WARP_INTERPOLATION defined the ideal axis is used instead and
+// the constant fractional shift it implies is resampled with the warp
+// interpolator, the one the other geometry modules use, on CPU and OpenCL.
+// the OpenCL kernel needs the same define, in data/kernels/basic.cl.
+// #define FLIP_WARP_INTERPOLATION
+
+// darktable's widest interpolator, lanczos3, has 6 taps, and maketaps()
+// writes them in runs of 4
+#define FLIP_MAX_TAPS 8
+
 static inline int _size(const float full, const float scale)
 {
   // tolerance for scale = w / full evaluating slightly low in float
   return MAX(1, (int)(full * scale * (1.0f + 2.0f * FLT_EPSILON)));
 }
 
-static inline int _mirror_axis(const float full, const float scale)
+// the mirror axis in pixels of the scaled buffer
+static inline float _mirror_axis(const float full, const float scale)
 {
+#ifdef FLIP_WARP_INTERPOLATION
+  return full * scale - 1.0f;
+#else
   const int w = _size(full, scale);
   return CLAMP((int)roundf(full * scale - 1.0f), w - 1, w);
+#endif
 }
 
-// how one axis of the input is read: output pixel t along the output axis
-// that feeds it reads input pixel b + s * t, counted from position 0 of the
-// image. [lo, hi] is the input range read, clamped to the image.
+// how one axis of the input is read: output pixel k along the output axis
+// that feeds it reads the n input pixels from b + s * k, counted from
+// position 0 of the image, weighted by wt (n = 1, a copy, unless the axis
+// falls between pixels). [lo, hi] is the input range read, clamped to the
+// image.
 typedef struct _flip_axis_t
 {
-  int b, s, lo, hi, len, w;
+  int b, s, n, lo, hi, len, w;
+  float norm;
+  float wt[FLIP_MAX_TAPS];
 } _flip_axis_t;
 
 static void _axis(const dt_dev_pixelpipe_iop_t *const piece,
@@ -206,10 +227,29 @@ static void _axis(const dt_dev_pixelpipe_iop_t *const piece,
   a->len = (is_x != swap) ? roi_out->width : roi_out->height;
   a->w = _size(full, roi_out->scale);
   a->s = mirrored ? -1 : 1;
-  a->b = mirrored ? _mirror_axis(full, roi_out->scale) - o : o;
-  const int e = a->b + a->s * (a->len - 1);
-  a->lo = CLAMP(MIN(a->b, e), 0, a->w - 1);
-  a->hi = CLAMP(MAX(a->b, e), 0, a->w - 1);
+  const float c = mirrored ? _mirror_axis(full, roi_out->scale) - o : (float)o;
+  a->n = 1;
+  a->norm = 1.0f;
+  a->wt[0] = 1.0f;
+#ifdef FLIP_WARP_INTERPOLATION
+  const float f = c - floorf(c);
+  if(f >= 1e-4f && f <= 1.0f - 1e-4f)
+  {
+    const dt_interpolation_t *itor = dt_interpolation_new(DT_INTERPOLATION_USERPREF_WARP);
+    a->n = 2 * itor->width;
+    const int first = 1 - itor->width;
+    a->b = (int)floorf(c) + first;
+    float DT_ALIGNED_ARRAY taps[FLIP_MAX_TAPS];
+    a->norm = itor->maketaps(taps, a->n, itor->width, f - first, -1.0f);
+    for(int t = 0; t < a->n; t++)
+      a->wt[t] = taps[t];
+  }
+  else
+#endif
+    a->b = (int)roundf(c);
+  const int lo = a->b + MIN(0, a->s * (a->len - 1));
+  a->lo = CLAMP(lo, 0, a->w - 1);
+  a->hi = CLAMP(lo + a->len + a->n - 2, 0, a->w - 1);
 }
 
 // the mirror axes in points, see distort_transform()
@@ -234,17 +274,42 @@ static void _gather(float *const restrict out,
   const int oh = roi_out->height;
   const int iw = roi_in->width;
   const int ih = roi_in->height;
+#ifdef FLIP_WARP_INTERPOLATION
+  const int nx = ax->n;
+  const int ny = ay->n;
+  // the kernel norms, corrected for at the end as the interpolators do
+  const float oonorm = 1.0f / (ax->norm * ay->norm);
+#endif
   DT_OMP_FOR()
   for(int j = 0; j < oh; j++)
     for(int i = 0; i < ow; i++)
     {
-      const int x = CLAMP(ax->b - roi_in->x + ax->s * (swap ? j : i), 0, iw - 1);
-      const int y = CLAMP(ay->b - roi_in->y + ay->s * (swap ? i : j), 0, ih - 1);
+      const int bx = ax->b - roi_in->x + ax->s * (swap ? j : i);
+      const int by = ay->b - roi_in->y + ay->s * (swap ? i : j);
+      float *const o = out + (size_t)ch * ((size_t)j * ow + i);
+#ifdef FLIP_WARP_INTERPOLATION
+      if(nx > 1 || ny > 1)
+      {
+        dt_aligned_pixel_t acc = { 0.0f, 0.0f, 0.0f, 0.0f };
+        for(int b = 0; b < ny; b++)
+        {
+          const size_t row = (size_t)CLAMP(by + b, 0, ih - 1) * iw;
+          for(int a = 0; a < nx; a++)
+          {
+            const float wt = ay->wt[b] * ax->wt[a];
+            const float *const px = in + (size_t)ch * (row + CLAMP(bx + a, 0, iw - 1));
+            for(int c = 0; c < ch; c++) acc[c] += wt * px[c];
+          }
+        }
+        for(int c = 0; c < ch; c++) o[c] = acc[c] * oonorm;
+        continue;
+      }
+#endif
+      const float *const px = in + (size_t)ch * ((size_t)CLAMP(by, 0, ih - 1) * iw + CLAMP(bx, 0, iw - 1));
       if(ch == 4)
-        copy_pixel_nontemporal(out + 4 * ((size_t)j * ow + i), in + 4 * ((size_t)y * iw + x));
+        copy_pixel_nontemporal(o, px);
       else
-        for(int c = 0; c < ch; c++)
-          out[(size_t)ch * ((size_t)j * ow + i) + c] = in[(size_t)ch * ((size_t)y * iw + x) + c];
+        for(int c = 0; c < ch; c++) o[c] = px[c];
     }
   if(ch == 4) dt_omploop_sfence(); // nontemporal writes must complete before the output is read
 }
@@ -339,6 +404,13 @@ void distort_mask(dt_iop_module_t *self,
 
   _gather(out, in, 1, roi_in, roi_out,
           (d->orientation & ORIENTATION_SWAP_XY) != 0, &ax, &ay);
+#ifdef FLIP_WARP_INTERPOLATION
+  // the interpolator rings around sharp mask edges
+  const size_t n = (size_t)roi_out->width * roi_out->height;
+  DT_OMP_FOR_SIMD()
+  for(size_t k = 0; k < n; k++)
+    out[k] = CLIP(out[k]);
+#endif
 }
 
 void modify_roi_out(dt_iop_module_t *self,
@@ -416,11 +488,22 @@ int process_cl(dt_iop_module_t *self,
   const int swap = (data->orientation & ORIENTATION_SWAP_XY) != 0;
   const int bx = ax.b - roi_in->x;
   const int by = ay.b - roi_in->y;
+#ifdef FLIP_WARP_INTERPOLATION
+  const float norm = ax.norm * ay.norm;
+  return dt_opencl_enqueue_kernel_2d_args(devid, gd->kernel_flip,
+    roi_out->width, roi_out->height,
+    CLARG(dev_in), CLARG(dev_out),
+    CLARG(roi_out->width), CLARG(roi_out->height), CLARG(width), CLARG(height),
+    CLARG(swap), CLARG(bx), CLARG(ax.s), CLARG(by), CLARG(ay.s),
+    CLARG(ax.n), CLARG(ay.n), CLARRAY(4, ax.wt), CLARRAY(4, ax.wt + 4),
+    CLARRAY(4, ay.wt), CLARRAY(4, ay.wt + 4), CLARG(norm));
+#else
   return dt_opencl_enqueue_kernel_2d_args(devid, gd->kernel_flip,
     roi_out->width, roi_out->height,
     CLARG(dev_in), CLARG(dev_out),
     CLARG(roi_out->width), CLARG(roi_out->height), CLARG(width), CLARG(height),
     CLARG(swap), CLARG(bx), CLARG(ax.s), CLARG(by), CLARG(ay.s));
+#endif
 }
 #endif
 
