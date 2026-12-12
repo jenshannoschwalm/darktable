@@ -185,8 +185,15 @@ int legacy_params(dt_iop_module_t *self,
 
 static inline int _size(const float full, const float scale)
 {
-  // tolerance for scale = w / full evaluating slightly low in float
-  return MAX(1, (int)(full * scale * (1.0f + 2.0f * FLT_EPSILON)));
+  // The size the scaled image is guaranteed to have, so that we never request
+  // pixels beyond what the pipe can deliver. The pipe derives its sizes from
+  // floor(scale * full), the scale being n / full for a wanted size n. Such an
+  // exactly matching scale is taken as n, otherwise we use the floor of a
+  // product reduced by the float rounding error.
+  const int n = (int)roundf(full * scale);
+  if(n > 0 && fabsf((float)n / full - scale) <= scale * FLT_EPSILON)
+    return n;
+  return MAX(1, (int)(full * scale * (1.0f - 2.0f * FLT_EPSILON)));
 }
 
 // the mirror axis in pixels of the scaled buffer
