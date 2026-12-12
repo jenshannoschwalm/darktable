@@ -257,11 +257,23 @@ static inline void _mirror(const dt_dev_pixelpipe_iop_t *const piece, float *mx,
 {
   // the darkroom draws shapes through the preview pipe, whose input is downscaled
   // by iscale, over the full pipe's image. mirroring there about the last pixel
-  // of the full resolution image keeps them on it
+  // of the full resolution image keeps them on it. The preview size is truncated
+  // independently per dimension, so the exact full size is taken from the full
+  // pipe's piece if available, buf_in * iscale is only the fallback.
   if(piece->iscale > 1.0f)
   {
-    *mx = piece->buf_in.width - 1.0f / piece->iscale;
-    *my = piece->buf_in.height - 1.0f / piece->iscale;
+    float fw = piece->buf_in.width * piece->iscale;
+    float fh = piece->buf_in.height * piece->iscale;
+    dt_develop_t *dev = piece->module->dev;
+    const dt_dev_pixelpipe_iop_t *fpiece
+        = dev && dev->full.pipe ? dt_dev_distort_get_iop_pipe(dev, dev->full.pipe, piece->module) : NULL;
+    if(fpiece && fpiece->buf_in.width > 0 && fpiece->buf_in.height > 0)
+    {
+      fw = fpiece->buf_in.width;
+      fh = fpiece->buf_in.height;
+    }
+    *mx = (fw - 1.0f) / piece->iscale;
+    *my = (fh - 1.0f) / piece->iscale;
     return;
   }
   const float scale = piece->processed_roi_out.scale > 0.0f ? piece->processed_roi_out.scale : 1.0f;
