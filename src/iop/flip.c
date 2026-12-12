@@ -274,7 +274,11 @@ static inline void _mirror(const dt_dev_pixelpipe_iop_t *const piece, float *mx,
     dt_develop_t *dev = piece->module->dev;
     const dt_dev_pixelpipe_iop_t *fpiece
         = dev && dev->full.pipe ? dt_dev_distort_get_iop_pipe(dev, dev->full.pipe, piece->module) : NULL;
-    if(fpiece && fpiece->buf_in.width > 0 && fpiece->buf_in.height > 0)
+    // use it only if it belongs to the full pipe and agrees with the preview within
+    // a preview pixel, the full pipe might be stale or being rebuilt
+    if(fpiece && fpiece->iscale == 1.0f
+       && fabsf(fpiece->buf_in.width / piece->iscale - piece->buf_in.width) <= 1.0f
+       && fabsf(fpiece->buf_in.height / piece->iscale - piece->buf_in.height) <= 1.0f)
     {
       fw = fpiece->buf_in.width;
       fh = fpiece->buf_in.height;
