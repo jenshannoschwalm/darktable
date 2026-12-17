@@ -16,12 +16,9 @@
    along with darktable.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#include "common/extra_optimizations.h"
-
 #include "bauhaus/bauhaus.h"
 #include "common/bspline.h"
 #include "common/darktable.h"
-#include "common/dwt.h"
 #include "common/gaussian.h"
 #include "common/image.h"
 #include "common/imagebuf.h"
@@ -32,7 +29,6 @@
 #include "develop/imageop_gui.h"
 #include "develop/imageop_math.h"
 #include "develop/noise_generator.h"
-#include "develop/openmp_maths.h"
 #include "develop/tiling.h"
 #include "dtgtk/button.h"
 #include "dtgtk/drawingarea.h"
@@ -46,6 +42,7 @@
 DT_MODULE_INTROSPECTION(2, dt_iop_diffuse_params_t)
 
 #define MAX_NUM_SCALES 10
+#define VAR_FLOOR 1.0f
 typedef struct dt_iop_diffuse_params_t
 {
   // global parameters
@@ -1047,16 +1044,15 @@ static inline void heat_PDE_diffusion(const float *const restrict high_freq,
         for_each_channel(c)
         {
           float magnitude_grad = dt_fast_hypotf(gradient[0][c], gradient[1][c]);
+          float sg = 0.f;
+          for(size_t k = 0; k < 9; k++) sg += fabsf(neighbour_pixel_LF[k][c]);
+          const float eps_g = 1e-3f * sg * (1.f/9.f) + 1e-8f;
+          const float invg = 1.f / (magnitude_grad + eps_g);
+
           c2[0][c] = -magnitude_grad * anisotropy[0];
           c2[2][c] = -magnitude_grad * anisotropy[2];
-          // Compute cos(arg(grad)) = dx / hypot - force arg(grad) = 0 if hypot == 0
-          gradient[0][c] = (magnitude_grad != 0.f)
-            ? gradient[0][c] / magnitude_grad
-            : 1.f; // cos(0)
-          // Compute sin (arg(grad))= dy / hypot - force arg(grad) = 0 if hypot == 0
-          gradient[1][c] = (magnitude_grad != 0.f)
-            ? gradient[1][c] / magnitude_grad
-            : 0.f; // sin(0)
+          gradient[0][c] *= invg; // cos(0)
+          gradient[1][c] *= invg; // sin(0)
           // Warning : now gradient = { cos(arg(grad)) , sin(arg(grad)) }
           cos_theta_grad_sq[c] = sqf(gradient[0][c]);
           sin_theta_grad_sq[c] = sqf(gradient[1][c]);
@@ -1069,16 +1065,14 @@ static inline void heat_PDE_diffusion(const float *const restrict high_freq,
         for_each_channel(c)
         {
           float magnitude_lapl = dt_fast_hypotf(laplacian[0][c], laplacian[1][c]);
+          float sl = 0.f;
+          for(size_t k = 0; k < 9; k++) sl += fabsf(neighbour_pixel_HF[k][c]);
+          const float eps_l = 1e-3f * sl * (1.f/9.f) + 1e-8f;
+          const float invl = 1.f / (magnitude_lapl + eps_l);
           c2[1][c] = -magnitude_lapl * anisotropy[1];
           c2[3][c] = -magnitude_lapl * anisotropy[3];
-          // Compute cos(arg(lapl)) = dx / hypot - force arg(lapl) = 0 if hypot == 0
-          laplacian[0][c] = (magnitude_lapl != 0.f)
-            ? laplacian[0][c] / magnitude_lapl
-            : 1.f; // cos(0)
-          // Compute sin (arg(lapl))= dy / hypot - force arg(lapl) = 0 if hypot == 0
-          laplacian[1][c] = (magnitude_lapl != 0.f)
-            ? laplacian[1][c] / magnitude_lapl
-            : 0.f; // sin(0)
+          laplacian[0][c] *= invl; // cos(0)
+          laplacian[1][c] *= invl; // sin(0)
           // Warning : now laplacian = { cos(arg(lapl)) , sin(arg(lapl)) }
           cos_theta_lapl_sq[c] = sqf(laplacian[0][c]);
           sin_theta_lapl_sq[c] = sqf(laplacian[1][c]);
@@ -1092,8 +1086,7 @@ static inline void heat_PDE_diffusion(const float *const restrict high_freq,
         for(size_t k = 0; k < 4; k++)
         {
           for_four_channels(c)
-            c2[k][c] *= 1.44269504f; // exp(x) = 2^(x / ln(2))
-          dt_vector_exp2(c2[k], c2[k]);
+            c2[k][c] = expf(c2[k][c]); // 1.44269504f; // exp(x) = 2^(x / ln(2))
         }
 
         dt_aligned_pixel_t kern_first[9], kern_second[9], kern_third[9], kern_fourth[9];
@@ -1130,7 +1123,7 @@ static inline void heat_PDE_diffusion(const float *const restrict high_freq,
         // Prevents large scale halos when deblurring.
         for_each_channel(c, aligned(variance))
         {
-          variance[c] = variance_threshold + variance[c] * regularization_factor;
+          variance[c] = fmaxf(variance_threshold + variance[c] * regularization_factor, VAR_FLOOR);
         }
         // compute the update
         dt_aligned_pixel_t acc = { 0.f };
@@ -1681,6 +1674,8 @@ int process_cl(dt_iop_module_t *self,
   const float final_radius = (data->radius + data->radius_center) * 2.f / scale;
 
   const int iterations = MAX(data->iterations, 1);
+  if(dt_pipe_is_full(piece->pipe))
+    dt_print(DT_DEBUG_ALWAYS, "final radius=%f, iterations=%d, variance_threshold=%f", final_radius, iterations, data->variance_threshold);
   const int diffusion_scales = num_steps_to_reach_equivalent_sigma(B_SPLINE_SIGMA, final_radius);
   const int scales = CLAMP(diffusion_scales, 1, MAX_NUM_SCALES);
 

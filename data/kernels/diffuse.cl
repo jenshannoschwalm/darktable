@@ -38,6 +38,7 @@ typedef enum dt_isotropy_t
 #define H_STEP 1    // spatial step
 #define KAPPA 0.25f // 0.25 if h = 1, 1 if h = 2
 
+#define VAR_FLOOR 1.0f
 
 inline void find_gradient(const float4 pixels[9], float4 xy[2])
 {
@@ -186,7 +187,7 @@ diffuse_pde(read_only image2d_t HF, read_only image2d_t LF,
 
   const char opacity = (has_mask) ? read_imageui(mask, sampleri, (int2)(x, y)).x : 1;
 
-  const float4 regularization_factor = regularization * current_radius_square / 9.f;
+  const float4 regularization_factor = regularization * current_radius_square * 0.11111111f; // / 9.0f
 
   float4 out;
 
@@ -219,21 +220,21 @@ diffuse_pde(read_only image2d_t HF, read_only image2d_t LF,
     find_gradient(neighbour_pixel_HF, laplacian);
 
     const float4 magnitude_grad = dt_fast_hypot_4(gradient[0], gradient[1]);
-    // Compute cos(arg(grad)) = dx / hypot - force arg(grad) = 0 if hypot == 0
-    gradient[0] = (magnitude_grad != 0.f) ? gradient[0] / magnitude_grad
-                                          : 1.f; // cos(0)
-    // Compute sin (arg(grad))= dy / hypot - force arg(grad) = 0 if hypot == 0
-    gradient[1] = (magnitude_grad != 0.f) ? gradient[1] / magnitude_grad
-                                          : 0.f; // sin(0)
-    // Warning : now gradient[2] = { cos(arg(grad)) , sin(arg(grad)) }
+    float4 s = 0.f;
+    for(int k = 0; k < 9; k++) s += fabs(neighbour_pixel_LF[k]);   // _HF for the Laplacian
+    const float4 eps_g = 1e-3f * s * (1.f/9.f) + 1e-8f;
+    const float4 invg = dtcl_recip_4(magnitude_grad + eps_g);
+    gradient[0] *= invg;
+    gradient[1] *= invg;
 
     const float4 magnitude_lapl = dt_fast_hypot_4(laplacian[0], laplacian[1]);
-    // Compute cos(arg(lapl)) = dx / hypot - force arg(lapl) = 0 if hypot == 0
-    laplacian[0] = (magnitude_lapl != 0.f) ? laplacian[0] / magnitude_lapl
-                                           : 1.f; // cos(0)
-    // Compute sin (arg(lapl))= dy / hypot - force arg(lapl) = 0 if hypot == 0
-    laplacian[1] = (magnitude_lapl != 0.f) ? laplacian[1] / magnitude_lapl
-                                           : 0.f; // sin(0)
+    float4 sl = 0.f;
+    for(size_t k = 0; k < 9; k++) sl += fabs(neighbour_pixel_HF[k]);
+    const float4 eps_l = 1e-3f * sl * (1.f/9.f) + 1e-8f;
+    const float4 invl = dtcl_recip_4(magnitude_lapl + eps_l);
+
+    laplacian[0] *= invl; // cos(0)
+    laplacian[1] *= invl; // sin(0)
     // Warning : now laplacian[2] = { cos(arg(lapl)) , sin(arg(lapl)) }
 
     const float4 cos_theta_grad_sq = sqf(gradient[0]);
@@ -245,10 +246,10 @@ diffuse_pde(read_only image2d_t HF, read_only image2d_t LF,
 
     // c² in https://www.researchgate.net/publication/220663968
     // warning : in c2[s], s is the order of the derivative
-    const float4 c2[4] = { dtcl_exp(-magnitude_grad * anisotropy.x),
-                           dtcl_exp(-magnitude_lapl * anisotropy.y),
-                           dtcl_exp(-magnitude_grad * anisotropy.z),
-                           dtcl_exp(-magnitude_lapl * anisotropy.w) };
+    const float4 c2[4] = { exp(-magnitude_grad * anisotropy.x),
+                           exp(-magnitude_lapl * anisotropy.y),
+                           exp(-magnitude_grad * anisotropy.z),
+                           exp(-magnitude_lapl * anisotropy.w) };
 
     float4 kern_first[9], kern_second[9], kern_third[9], kern_fourth[9];
     compute_kern(c2[0], cos_theta_sin_theta_grad, cos_theta_grad_sq, sin_theta_grad_sq, isotropy_type.x, kern_first);
@@ -274,13 +275,13 @@ diffuse_pde(read_only image2d_t HF, read_only image2d_t LF,
     // This allows to keep the scene-referred variance roughly constant
     // regardless of the wavelet scale where we compute it.
     // Prevents large scale halos when deblurring.
-    variance = variance_threshold + variance * regularization_factor;
+    variance = fmax(variance_threshold + variance * regularization_factor, VAR_FLOOR);
 
     // compute the update
     float4 acc = (float4)0.f;
     for(int k = 0; k < 4; k++) acc += derivatives[k] * ((float *)&ABCD)[k];
     float4 hf = Areadpixel(HF, x, y);
-    acc = (hf * strength + acc / variance);
+    acc = hf * strength + fp32_div_4(acc, variance);
 
     // update the solution
     float4 lf = Areadpixel(LF, x, y);
